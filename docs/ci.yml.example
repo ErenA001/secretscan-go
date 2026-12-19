@@ -1,0 +1,42 @@
+# Example GitHub Actions workflow for secretscan-go.
+#
+# This file is intentionally NOT placed under .github/workflows so it stays
+# inactive. To enable it, review it and copy it to
+# .github/workflows/ci.yml.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Vet
+        run: go vet ./...
+      - name: Test (race detector)
+        run: go test -race ./...
+      - name: Build
+        run: go build -o secretscan ./cmd/secretscan
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Build secretscan
+        run: go build -o secretscan ./cmd/secretscan
+      # Exit code 1 (findings) fails the job; exit code 2 means a tool error.
+      - name: Scan repository
+        run: ./secretscan -format text .

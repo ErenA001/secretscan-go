@@ -1,0 +1,36 @@
+{
+  "name": "secretscan-go",
+  "title": "SecretScan: Kaynak Kodda Sızmış Gizli Anahtar ve Parola Tarayıcısı",
+  "description": "A fast, dependency-free Go CLI that scans directories for accidentally committed secrets (API keys, tokens, private keys) using regex rules plus Shannon entropy analysis, with masked output and CI-friendly exit codes.",
+  "features": [
+    "Dizinleri özyinelemeli tarar (filepath.WalkDir); .git, node_modules, vendor ve ikili (binary) dosyaları otomatik atlar",
+    "Kural tabanlı tespit: AWS Access Key ID, GitHub token, Slack token, Google API anahtarı, JWT ve PEM özel anahtar başlıkları için derlenmiş regex kuralları",
+    "Shannon entropisi ile yüksek rastgelelikli dizeleri (base64/hex) işaretleyen ikinci aşama; eşik değeri bayrakla ayarlanabilir",
+    "Bulunan sırları maskeleyerek yazdırır (ör. AKIA****************MPLE) — aracın kendisi sızıntı kaynağı olmaz",
+    "Satır içi 'secretscan:ignore' yorumu ve .secretscanignore dosyası ile yanlış pozitifleri bastırma",
+    "Çıktı biçimleri: okunabilir metin ve JSON; CI için bulgu varsa sıfır olmayan çıkış kodu (exit code 1)",
+    "Dosya başına goroutine'lerle sınırlı eşzamanlı (worker pool) tarama ve deterministik, sıralı rapor",
+    "Tablo tabanlı (table-driven) birim testleri, testdata klasöründeki sahte sırlarla uçtan uca testler ve entropi fonksiyonu için benchmark"
+  ],
+  "concepts": [
+    "Regex ile desen eşleme ve yanlış pozitif/negatif dengesi",
+    "Shannon entropisi ve rastgele dizelerin istatistiksel tespiti",
+    "Worker pool, sync.WaitGroup ve kanallarla sınırlı eşzamanlılık",
+    "filepath.WalkDir, io ve bufio ile güvenli dosya okuma; ikili dosya tespiti",
+    "Güvenli çıktı tasarımı: hassas verinin maskelenmesi",
+    "CLI tasarımı: flag paketi, exit code sözleşmeleri, CI entegrasyonu",
+    "Go'da table-driven test, t.TempDir ve benchmark yazımı",
+    "Yaygın sızıntı türleri ve secret scanning'in DevSecOps'taki yeri"
+  ],
+  "stretch_goals": [
+    "Git geçmişini (commit diff'leri) tarayan mod ekle",
+    "Kuralları YAML/JSON yapılandırma dosyasından yüklenebilir hale getir",
+    "SARIF çıktı biçimi ekleyerek GitHub Code Scanning ile entegre et",
+    "Bulguları baseline dosyasına kaydedip yalnızca yeni sızıntıları raporla",
+    "Git pre-commit hook olarak çalışacak 'staged files only' modu yaz",
+    "Bulunan anahtarın türüne göre rotasyon önerisi içeren açıklamalar ekle"
+  ],
+  "language": "go",
+  "category": "siber-guvenlik",
+  "difficulty": 1
+}

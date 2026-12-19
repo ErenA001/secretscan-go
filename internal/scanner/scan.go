@@ -2,10 +2,12 @@ package scanner
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -24,10 +26,16 @@ const (
 	// entropyScale rounds reported entropy to two decimals.
 	entropyScale = 100.0
 
-	// initialBufBytes is the initial line buffer size.
-	initialBufBytes = 64 * 1024
-	// maxLineBytes bounds one line; minified bundles can be huge.
-	maxLineBytes = 1 << 20
+	// readBufBytes is the size of one read chunk. Lines longer than this
+	// (minified bundles are often a single huge line) are scanned in chunks
+	// instead of being rejected, so a long line can never hide the rest of a
+	// file from the scanner.
+	readBufBytes = 64 * 1024
+	// chunkOverlapBytes is how many trailing bytes of a chunk are prepended to
+	// the next chunk of the same line, so a secret that straddles a chunk
+	// boundary is still seen whole. It must exceed the longest fixed-length
+	// secret any rule matches (GitHub tokens are at most 259 bytes).
+	chunkOverlapBytes = 512
 
 	entropyRuleID      = "high-entropy-string"
 	entropyDescription = "High-entropy string (possible secret)"
@@ -72,27 +80,73 @@ type span struct {
 	start, end int
 }
 
-// ScanReader scans r line by line and labels findings with name. Findings
-// found before an error (for example a line longer than maxLineBytes) are
-// still returned together with the error.
+// ScanReader scans r line by line and labels findings with name. Lines longer
+// than readBufBytes are processed in overlapping chunks that all report the
+// same line number. Findings found before a read error are still returned
+// together with the error.
+//
+// Limitation: the inline ignore marker applies to the chunk it appears in
+// (plus its overlap), not to earlier chunks of the same very long line.
 func ScanReader(name string, r io.Reader, opts Options) ([]Finding, error) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, initialBufBytes), maxLineBytes)
+	br := bufio.NewReaderSize(r, readBufBytes)
 
-	var out []Finding
-	lineNo := 0
-	for sc.Scan() {
-		lineNo++
-		out = append(out, scanLine(name, lineNo, sc.Text(), opts)...)
-	}
-	if err := sc.Err(); err != nil {
-		return out, fmt.Errorf("scan %s: line %d: %w", name, lineNo+1, err)
+	var (
+		out    []Finding
+		lineNo int
+		carry  string // tail of the previous chunk of the current long line
+		inLine bool   // true while we are in the middle of a long line
+	)
+	for {
+		// ReadSlice returns ErrBufferFull with a full buffer when the line is
+		// longer than the buffer; the returned bytes are only valid until the
+		// next read, so they are copied by the string conversion below.
+		chunk, err := br.ReadSlice('\n')
+		more := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !more && !errors.Is(err, io.EOF) {
+			return out, fmt.Errorf("scan %s: after line %d: %w", name, lineNo, err)
+		}
+		if len(chunk) == 0 {
+			break // clean EOF
+		}
+		if !inLine {
+			lineNo++
+		}
+
+		text := string(chunk)
+		if !more {
+			text = strings.TrimSuffix(text, "\n")
+			text = strings.TrimSuffix(text, "\r")
+		}
+		line := carry + text
+		out = append(out, scanLine(name, lineNo, line, len(carry), opts)...)
+
+		if more {
+			inLine = true
+			carry = tail(line, chunkOverlapBytes)
+			continue
+		}
+		inLine = false
+		carry = ""
+		if err != nil {
+			break // EOF after a final line without trailing newline
+		}
 	}
 	return out, nil
 }
 
-// scanLine runs both detection stages on one line.
-func scanLine(file string, lineNo int, line string, opts Options) []Finding {
+// tail returns the last n bytes of s (or all of s when it is shorter).
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
+// scanLine runs both detection stages on one line. Matches that end at or
+// before byte offset skip were already examined in the previous chunk (they
+// lie entirely inside the overlap) and are not reported again. Use skip 0 for
+// a normal, complete line.
+func scanLine(file string, lineNo int, line string, skip int, opts Options) []Finding {
 	if LineIgnored(line) {
 		return nil
 	}
@@ -100,7 +154,12 @@ func scanLine(file string, lineNo int, line string, opts Options) []Finding {
 	var spans []span
 	for _, rule := range opts.Rules {
 		for _, loc := range rule.Pattern.FindAllStringIndex(line, -1) {
+			// Always record the span so the entropy stage does not
+			// re-report text that a rule explains.
 			spans = append(spans, span{start: loc[0], end: loc[1]})
+			if loc[1] <= skip {
+				continue
+			}
 			out = append(out, Finding{
 				File:        file,
 				Line:        lineNo,
@@ -111,17 +170,17 @@ func scanLine(file string, lineNo int, line string, opts Options) []Finding {
 		}
 	}
 	if opts.EntropyEnabled {
-		out = append(out, entropyFindings(file, lineNo, line, spans, opts.EntropyThreshold)...)
+		out = append(out, entropyFindings(file, lineNo, line, spans, skip, opts.EntropyThreshold)...)
 	}
 	return out
 }
 
 // entropyFindings is the second stage: it flags random-looking tokens that
 // no rule already explained (covered spans are skipped to avoid duplicates).
-func entropyFindings(file string, lineNo int, line string, covered []span, threshold float64) []Finding {
+func entropyFindings(file string, lineNo int, line string, covered []span, skip int, threshold float64) []Finding {
 	var out []Finding
 	for _, loc := range tokenPattern.FindAllStringIndex(line, -1) {
-		if overlaps(covered, loc[0], loc[1]) {
+		if loc[1] <= skip || overlaps(covered, loc[0], loc[1]) {
 			continue
 		}
 		token := line[loc[0]:loc[1]]

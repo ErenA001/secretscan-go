@@ -15,6 +15,7 @@ Only the Go standard library is used.
 - False-positive control: inline `secretscan:ignore` comment and a `.secretscanignore` file.
 - Text and JSON output; exit code `1` when something is found.
 - Bounded worker pool (one goroutine per file, limited by `-workers`) and a deterministic, sorted report.
+- **Minified bundles are fully scanned:** lines of any length are read in 64 KiB chunks with a 512-byte overlap, so one huge line cannot hide secrets (and uses little memory).
 - Table-driven unit tests, end-to-end tests on `testdata/`, and a benchmark.
 
 ## Architecture
@@ -25,7 +26,7 @@ flowchart LR
     subgraph scanner package
         Scan[Scan] --> Walker[walkTree<br/>filepath.WalkDir]
         Walker -->|jobs channel| Pool[Worker pool<br/>N goroutines]
-        Pool --> File[scanFile<br/>binary sniff + bufio]
+        Pool --> File[scanFile<br/>binary sniff + chunked reader]
         File --> Line[scanLine]
         Line --> Rules[Stage 1: regex rules]
         Line --> Entropy[Stage 2: Shannon entropy]
@@ -131,6 +132,7 @@ go test -bench . -benchmem ./internal/scanner
 
 - Pattern matching cannot be perfect: expect some false positives and misses.
 - Only the working tree is scanned; git history is not.
+- For lines longer than 64 KiB the inline `secretscan:ignore` marker only covers the chunk it appears in (plus the 512-byte overlap), and a token longer than the overlap that straddles a chunk boundary may be reported twice.
 - Detection of a leaked credential means it must be **rotated**, not just deleted from the code.
 
 ## Roadmap

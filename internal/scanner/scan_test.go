@@ -1,8 +1,6 @@
 package scanner
 
 import (
-	"bufio"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +23,14 @@ func ruleIDs(findings []Finding) []string {
 		ids = append(ids, f.RuleID)
 	}
 	return ids
+}
+
+func lineNumbers(findings []Finding) []int {
+	lines := make([]int, 0, len(findings))
+	for _, f := range findings {
+		lines = append(lines, f.Line)
+	}
+	return lines
 }
 
 func TestScanReaderDetection(t *testing.T) {
@@ -135,13 +141,47 @@ func TestScanReaderEntropyThresholdIsConfigurable(t *testing.T) {
 	}
 }
 
-func TestScanReaderTooLongLineKeepsEarlierFindings(t *testing.T) {
-	input := "key = " + fakeAWSKey + "\n" + strings.Repeat("a", maxLineBytes+10)
-	got, err := ScanReader("big.txt", strings.NewReader(input), DefaultOptions())
-	if !errors.Is(err, bufio.ErrTooLong) {
-		t.Fatalf("err = %v, want bufio.ErrTooLong", err)
+// Regression test: a line longer than the read buffer used to abort the scan
+// of the whole file (bufio.ErrTooLong), hiding every later secret.
+func TestScanReaderVeryLongLineDoesNotHideLaterSecrets(t *testing.T) {
+	filler := strings.Repeat("x ", 3*readBufBytes) // several chunks, no tokens
+	input := filler + fakeAWSKey + "\nnext = " + fakeAWSKey + "\n"
+
+	got, err := ScanReader("bundle.min.js", strings.NewReader(input), DefaultOptions())
+	if err != nil {
+		t.Fatalf("ScanReader: %v", err)
+	}
+	if lines := lineNumbers(got); !slices.Equal(lines, []int{1, 2}) {
+		t.Errorf("finding lines = %v, want [1 2]", lines)
+	}
+}
+
+func TestScanReaderSecretStraddlingChunkBoundary(t *testing.T) {
+	// The key starts 8 bytes before the end of the first chunk, so the first
+	// chunk only sees "AKIAIOSF" and the second chunk must see it whole.
+	input := strings.Repeat(" ", readBufBytes-8) + fakeAWSKey + "\n"
+
+	got, err := ScanReader("f.txt", strings.NewReader(input), DefaultOptions())
+	if err != nil {
+		t.Fatalf("ScanReader: %v", err)
+	}
+	if ids := ruleIDs(got); !slices.Equal(ids, []string{"aws-access-key-id"}) {
+		t.Errorf("rules = %v, want exactly one aws-access-key-id", ids)
+	}
+}
+
+func TestScanReaderSecretInOverlapIsNotReportedTwice(t *testing.T) {
+	// The key lies fully inside the first chunk and also inside the overlap
+	// that is carried into the second chunk. It must be reported only once.
+	const trailing = 80
+	input := strings.Repeat(" ", readBufBytes-len(fakeAWSKey)-trailing) +
+		fakeAWSKey + strings.Repeat(" ", trailing+1000) + "\n"
+
+	got, err := ScanReader("f.txt", strings.NewReader(input), DefaultOptions())
+	if err != nil {
+		t.Fatalf("ScanReader: %v", err)
 	}
 	if len(got) != 1 {
-		t.Errorf("earlier findings should be kept, got %d", len(got))
+		t.Errorf("got %d findings, want 1: %+v", len(got), got)
 	}
 }
